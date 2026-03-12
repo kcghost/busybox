@@ -101,9 +101,6 @@ void FAST_FUNC fork_transformer(int fd,
 	int signature_skipped,
 	IF_DESKTOP(long long) int FAST_FUNC (*transformer)(transformer_state_t *xstate)
 )
-#else
-void FAST_FUNC fork_transformer(int fd, const char *transform_prog)
-#endif
 {
 	struct fd_pair fd_pipe;
 	int pid;
@@ -114,7 +111,6 @@ void FAST_FUNC fork_transformer(int fd, const char *transform_prog)
 		/* Child */
 		close(fd_pipe.rd); /* we don't want to read from the parent */
 		// FIXME: error check?
-#if BB_MMU
 		{
 			IF_DESKTOP(long long) int r;
 			transformer_state_t xstate;
@@ -130,7 +126,26 @@ void FAST_FUNC fork_transformer(int fd, const char *transform_prog)
 			/* must be _exit! bug was actually seen here */
 			_exit(/*error if:*/ r < 0);
 		}
-#else
+		/* notreached */
+	}
+
+	/* parent process */
+	close(fd_pipe.wr); /* don't want to write to the child */
+	xmove_fd(fd_pipe.rd, fd);
+}
+#endif
+
+void FAST_FUNC fork_transformer_prog(int fd, const char *transform_prog)
+{
+	struct fd_pair fd_pipe;
+	int pid;
+
+	xpiped_pair(fd_pipe);
+	pid = BB_MMU ? xfork() : xvfork();
+	if (pid == 0) {
+		/* Child */
+		close(fd_pipe.rd); /* we don't want to read from the parent */
+		// FIXME: error check?
 		{
 			char *argv[4];
 			xmove_fd(fd, 0);
@@ -142,8 +157,6 @@ void FAST_FUNC fork_transformer(int fd, const char *transform_prog)
 			BB_EXECVP(transform_prog, argv);
 			bb_perror_msg_and_die("can't execute '%s'", transform_prog);
 		}
-#endif
-		/* notreached */
 	}
 
 	/* parent process */
@@ -202,12 +215,24 @@ static transformer_state_t *setup_transformer_on_fd(int fd, int fail_if_not_comp
 			goto found_magic;
 		}
 	}
+	if (1
+	 && xstate->magic.b16[0] == ZSTD_MAGIC1
+	) {
+		xstate->signature_skipped = 4;
+		xread(fd, &xstate->magic.b16[1], 2);
+		if (xstate->magic.b16[1] == ZSTD_MAGIC2) {
+			xstate->xformer = NULL;
+			xstate->xformer_prog = "unzstd";
+			goto found_magic;
+		}
+	}
 
 	/* No known magic seen */
 	if (fail_if_not_compressed)
 		bb_simple_error_msg_and_die("no gzip"
 			IF_FEATURE_SEAMLESS_BZ2("/bzip2")
 			IF_FEATURE_SEAMLESS_XZ("/xz")
+			"/zstd"
 			" magic");
 
 	/* Some callers expect this function to "consume" fd
@@ -224,16 +249,20 @@ static transformer_state_t *setup_transformer_on_fd(int fd, int fail_if_not_comp
 static void fork_transformer_and_free(transformer_state_t *xstate)
 {
 # if BB_MMU
-	fork_transformer_with_no_sig(xstate->src_fd, xstate->xformer);
+	if(xstate->xformer)
+		fork_transformer_with_no_sig(xstate->src_fd, xstate->xformer);
+	else if(xstate->xformer_prog) {
 # else
-	/* NOMMU version of fork_transformer execs
-	 * an external unzipper that wants
-	 * file position at the start of the file.
-	 */
-	xlseek(xstate->src_fd, - xstate->signature_skipped, SEEK_CUR);
-	xstate->signature_skipped = 0;
-	fork_transformer_with_sig(xstate->src_fd, xstate->xformer, xstate->xformer_prog);
-# endif
+	if(xstate->xformer_prog) {
+#endif
+		/* NOMMU version of fork_transformer execs
+		 * an external unzipper that wants
+		 * file position at the start of the file.
+		 */
+		xlseek(xstate->src_fd, - xstate->signature_skipped, SEEK_CUR);
+		xstate->signature_skipped = 0;
+		fork_transformer_prog_with_sig(xstate->src_fd, xstate->xformer, xstate->xformer_prog);
+	}
 	free(xstate);
 }
 
@@ -244,7 +273,7 @@ int FAST_FUNC setup_unzip_on_fd(int fd, int fail_if_not_compressed)
 {
 	transformer_state_t *xstate = setup_transformer_on_fd(fd, fail_if_not_compressed);
 
-	if (!xstate->xformer) {
+	if (!xstate->xformer && !xstate->xformer_prog) {
 		free(xstate);
 		return 1;
 	}
@@ -302,19 +331,21 @@ int FAST_FUNC open_zipped(const char *fname, int fail_if_not_compressed)
 # if BB_MMU
 	if (xstate->xformer) {
 		fork_transformer_with_no_sig(fd, xstate->xformer);
-	} else {
+	}
+	else if (xstate->xformer_prog) {
+# else
+	if (xstate->xformer_prog) {
+#endif
+		/* NOMMU can't avoid the seek :( */
+		xlseek(fd, - xstate->signature_skipped, SEEK_CUR);
+		xstate->signature_skipped = 0;
+		fork_transformer_prog_with_sig(fd, xstate->xformer, xstate->xformer_prog);
+	}
+	else {
 		/* the file is not compressed */
 		xlseek(fd, - xstate->signature_skipped, SEEK_CUR);
 		xstate->signature_skipped = 0;
 	}
-# else
-	/* NOMMU can't avoid the seek :( */
-	xlseek(fd, - xstate->signature_skipped, SEEK_CUR);
-	xstate->signature_skipped = 0;
-	if (xstate->xformer) {
-		fork_transformer_with_sig(fd, xstate->xformer, xstate->xformer_prog);
-	} /* else: the file is not compressed */
-# endif
 
 	free(xstate);
 	return fd;
@@ -322,7 +353,7 @@ int FAST_FUNC open_zipped(const char *fname, int fail_if_not_compressed)
 
 void* FAST_FUNC xmalloc_open_zipped_read_close(const char *fname, size_t *maxsz_p)
 {
-# if 1
+# if 0
 	transformer_state_t *xstate;
 	char *image;
 

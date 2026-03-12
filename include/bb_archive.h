@@ -17,6 +17,9 @@ enum {
 	/* (unsigned) cast suppresses "integer overflow in expression" warning */
 	XZ_MAGIC1a  = 256 * (unsigned)(256 * (256 * 0xfd + '7') + 'z') + 'X',
 	XZ_MAGIC2a  = 256 * 'Z' + 0,
+    ZSTD_MAGIC1 = 0x28B5,
+    ZSTD_MAGIC2 = 0x2FFD,
+    ZSTD_MAGIC  = 0x28B52FFD,
 #else
 	COMPRESS_MAGIC = 0x9d1f,
 	GZIP_MAGIC  = 0x8b1f,
@@ -25,6 +28,9 @@ enum {
 	XZ_MAGIC2   = 'z' + ('X' + ('Z' + 0 * 256) * 256) * 256,
 	XZ_MAGIC1a  = 0xfd + ('7' + ('z' + 'X' * 256) * 256) * 256,
 	XZ_MAGIC2a  = 'Z' + 0 * 256,
+    ZSTD_MAGIC1 = 0xB528,
+    ZSTD_MAGIC2 = 0xFD2F,
+    ZSTD_MAGIC  = 0xFD2FB528,
 #endif
 };
 
@@ -221,7 +227,7 @@ typedef struct transformer_state_t {
 	smallint signature_skipped; /* most often referenced member */
 
 	IF_DESKTOP(long long) int FAST_FUNC (*xformer)(struct transformer_state_t *xstate);
-	USE_FOR_NOMMU(const char *xformer_prog;)
+	const char *xformer_prog;
 
 	/* Source */
 	int      src_fd;
@@ -285,11 +291,11 @@ void fork_transformer(int fd,
 ) FAST_FUNC;
 #define fork_transformer_with_sig(fd, transformer, transform_prog) fork_transformer((fd), 0, (transformer))
 #define fork_transformer_with_no_sig(fd, transformer)              fork_transformer((fd), 1, (transformer))
-#else
-void fork_transformer(int fd, const char *transform_prog) FAST_FUNC;
-#define fork_transformer_with_sig(fd, transformer, transform_prog) fork_transformer((fd), (transform_prog))
-/* fork_transformer_with_no_sig() does not exist on NOMMU */
 #endif
+
+void fork_transformer_prog(int fd, const char *transform_prog) FAST_FUNC;
+#define fork_transformer_prog_with_sig(fd, transformer, transform_prog) fork_transformer_prog((fd), (transform_prog))
+/* fork_transformer_with_no_sig() does not exist on NOMMU */
 
 
 POP_SAVED_FUNCTION_VISIBILITY

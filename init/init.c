@@ -212,6 +212,9 @@ struct globals {
 #endif
 	sigset_t delayed_sigset;
 	struct timespec zero_ts;
+#if ENABLE_FEATURE_USE_INITTAB
+	char* inittab_path;
+#endif
 } FIX_ALIASING;
 #define G (*(struct globals*)bb_common_bufsiz1)
 #define INIT_G() do { \
@@ -671,7 +674,7 @@ static void parse_inittab(void)
 {
 #if ENABLE_FEATURE_USE_INITTAB
 	char *token[4];
-	parser_t *parser = config_open2("/etc/inittab", fopen_for_read);
+	parser_t *parser = config_open2(G.inittab_path, fopen_for_read);
 
 	if (parser == NULL)
 #endif
@@ -1073,6 +1076,15 @@ int init_main(int argc UNUSED_PARAM, char **argv)
 	if (argv[1] && strcmp(argv[1], "-q") == 0) {
 		return kill(1, SIGHUP);
 	}
+
+#if ENABLE_FEATURE_USE_INITTAB
+	if (argv[1] && strcmp(argv[1], "-i") == 0 && argv[2]) {
+		G.inittab_path = xstrdup(argv[2]);
+		argv += 2;
+	} else {
+		G.inittab_path = "/etc/inittab";
+	}
+#endif
 
 #if !DEBUG_INIT
 	/* Expect to be invoked as init with PID=1 or be invoked as linuxrc */
